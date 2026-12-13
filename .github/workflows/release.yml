@@ -1,0 +1,45 @@
+name: Verify and release the LegacyCam card
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the card and Marketplace metadata
+        run: |
+          set -euo pipefail
+          asset="$(node -p 'require("./hacs.json").filename')"
+          node --check "dist/$asset"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: legacycam-card
+          path: dist/legacycam-card.js
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: legacycam-card
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes legacycam-card.js

@@ -1,11 +1,6 @@
 {
   "name": "LegacyCam Card",
-  "description": "A custom legacy camera card for Home Assistant",
-  "codeowners": ["@fabiswdevbeg"],
-  "config_flow": false,
-  "dependencies": [],
-  "documentation": "https://github.com/fabiswdevbeg/LegacyCam_HACS_Card",
-  "domain": "legacycam-card",
-  "issues": "https://github.com/fabiswdevbeg/LegacyCam_HACS_Card/issues",
-  "filename": "legacycam-card.js"
+  "filename": "legacycam-card.js",
+  "homeassistant": "2026.12.2",
+  "render_readme": true
 }

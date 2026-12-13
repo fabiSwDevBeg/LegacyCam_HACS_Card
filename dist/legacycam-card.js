@@ -14,6 +14,7 @@ class LegacyCamCard extends HTMLElement {
     }
 
     this.config = {
+      online_entity: "",
       flash_entity: "",
       motion_entity: "",
       recording_entity: "",
@@ -34,6 +35,10 @@ class LegacyCamCard extends HTMLElement {
     }
 
     this._update();
+  }
+
+  connectedCallback() {
+    if (this._rendered) this._update();
   }
 
   disconnectedCallback() {
@@ -69,6 +74,23 @@ class LegacyCamCard extends HTMLElement {
           background: var(--secondary-background-color);
           overflow: hidden;
           cursor: pointer;
+        }
+
+        .connectivity {
+          position: absolute;
+          z-index: 1;
+          top: 12px;
+          right: 12px;
+          width: 10px;
+          height: 10px;
+          border: 2px solid rgba(255,255,255,.9);
+          border-radius: 50%;
+          background: var(--error-color, #db4437);
+          box-shadow: 0 1px 5px rgba(0,0,0,.65);
+        }
+
+        .connectivity.online {
+          background: var(--success-color, #43a047);
         }
 
         .preview,
@@ -185,6 +207,7 @@ class LegacyCamCard extends HTMLElement {
       <ha-card>
         <div class="frame" id="previewFrame">
           <img class="preview" id="preview" alt="" />
+          <span class="connectivity" id="online" role="img"></span>
           <button class="flash" id="flash" type="button">
             <ha-icon icon="mdi:flash"></ha-icon>
           </button>
@@ -205,6 +228,7 @@ class LegacyCamCard extends HTMLElement {
             <ha-icon icon="mdi:close"></ha-icon>
           </button>
           <img class="stream" id="stream" alt="" />
+          <span class="connectivity" id="viewerOnline" role="img"></span>
           <button class="flash" id="viewerFlash" type="button">
             <ha-icon icon="mdi:flash"></ha-icon>
           </button>
@@ -225,27 +249,30 @@ class LegacyCamCard extends HTMLElement {
   }
 
   _update() {
-    if (!this._hass || !this.config) return;
+    if (!this.isConnected || !this._hass || !this.config) return;
 
     const camera = this._cameraState();
-    const preview = this.shadowRoot.getElementById("preview");
     const rotation = this._rotation();
-
-    if (preview && this._cameraReady(camera) && !this._viewerOpen) {
-      const source = this._cameraProxyUrl(true);
-      if (preview.dataset.source !== source) {
-        preview.src = source;
-        preview.dataset.source = source;
-      }
-      preview.style.transform = `rotate(${rotation}deg)`;
-    } else if (preview) {
-      preview.removeAttribute("src");
-      preview.dataset.source = "";
+    const connectivity = this.config.online_entity && this._hass.states[this.config.online_entity];
+    const online = connectivity ? connectivity.state === "on" : this._cameraReady(camera);
+    for (const id of ["online", "viewerOnline"]) {
+      const indicator = this.shadowRoot.getElementById(id);
+      const label = online ? "Online" : "Offline";
+      indicator.classList.toggle("online", online);
+      indicator.title = label;
+      indicator.setAttribute("aria-label", label);
     }
 
-    const stream = this.shadowRoot.getElementById("stream");
-    if (stream) {
-      stream.style.transform = `rotate(${rotation}deg)`;
+    const source = this._cameraReady(camera) ? this._cameraProxyUrl(true) : "";
+    for (const [id, active] of [["preview", !this._viewerOpen], ["stream", this._viewerOpen]]) {
+      const image = this.shadowRoot.getElementById(id);
+      const url = active ? source : "";
+      if (image.dataset.source !== url) {
+        if (url) image.src = url;
+        else image.removeAttribute("src");
+        image.dataset.source = url;
+      }
+      image.style.transform = `rotate(${rotation}deg)`;
     }
 
     this._updateFlashButton(this.shadowRoot.getElementById("flash"));
@@ -286,23 +313,14 @@ class LegacyCamCard extends HTMLElement {
   }
 
   _openViewer() {
-    const viewer = this.shadowRoot.getElementById("viewer");
-    const stream = this.shadowRoot.getElementById("stream");
-    const preview = this.shadowRoot.getElementById("preview");
-
-    preview.removeAttribute("src");
-    preview.dataset.source = "";
-    stream.src = this._cameraProxyUrl(true);
-    viewer.classList.add("open");
+    if (!this._cameraReady()) return;
+    this.shadowRoot.getElementById("viewer").classList.add("open");
     this._viewerOpen = true;
+    this._update();
   }
 
   _closeViewer() {
-    const viewer = this.shadowRoot.getElementById("viewer");
-    const stream = this.shadowRoot.getElementById("stream");
-
-    viewer.classList.remove("open");
-    stream.removeAttribute("src");
+    this.shadowRoot.getElementById("viewer").classList.remove("open");
     this._viewerOpen = false;
     this._update();
   }
@@ -311,7 +329,7 @@ class LegacyCamCard extends HTMLElement {
     if (!button) return;
 
     const flash = this._flashState();
-    const enabled = Boolean(flash);
+    const enabled = flash?.state === "on" || flash?.state === "off";
     const on = flash?.state === "on";
 
     button.disabled = !enabled;
@@ -323,7 +341,7 @@ class LegacyCamCard extends HTMLElement {
 
     const entity = this.config[key];
     const state = this._configuredSwitchState(key);
-    const enabled = Boolean(entity && state);
+    const enabled = state?.state === "on" || state?.state === "off";
 
     button.classList.toggle("visible", Boolean(entity));
     button.disabled = !enabled;
@@ -369,17 +387,20 @@ class LegacyCamCard extends HTMLElement {
   }
 
   static getStubConfig(hass) {
-    const camera = Object.keys(hass?.states || {}).find((entityId) => entityId.startsWith("camera."));
-    const flash = Object.keys(hass?.states || {}).find((entityId) => entityId.startsWith("switch."));
-    const motion = Object.keys(hass?.states || {}).find((entityId) => entityId.includes("motion_detection"));
-    const recording = Object.keys(hass?.states || {}).find((entityId) => entityId.includes("recording"));
+    const entities = Object.entries(hass?.entities || {});
+    const camera = entities.find(([id, entry]) => id.startsWith("camera.") && entry.platform === "legacycam");
+    const related = (domain, name) => camera?.[1].device_id && entities.find(
+      ([id, entry]) => entry.device_id === camera[1].device_id &&
+        entry.platform === "legacycam" && id.startsWith(domain + ".") && id.includes(name)
+    )?.[0];
 
     return {
       type: "custom:legacycam-card",
-      camera_entity: camera || "",
-      flash_entity: flash || "",
-      motion_entity: motion || "",
-      recording_entity: recording || "",
+      camera_entity: camera?.[0] || Object.keys(hass?.states || {}).find((id) => id.startsWith("camera.")) || "",
+      online_entity: related("binary_sensor", "online") || "",
+      flash_entity: related("switch", "flash") || "",
+      motion_entity: related("switch", "motion_detection") || "",
+      recording_entity: related("switch", "recording") || "",
       rotation: 0
     };
   }
@@ -416,6 +437,7 @@ class LegacyCamCardEditor extends HTMLElement {
   setConfig(config) {
     this.config = {
       camera_entity: "",
+      online_entity: "",
       flash_entity: "",
       motion_entity: "",
       recording_entity: "",
@@ -428,7 +450,11 @@ class LegacyCamCardEditor extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
-    this._render();
+    if (!this.shadowRoot.querySelector("ha-selector")) {
+      this._render();
+      return;
+    }
+    for (const selector of this.shadowRoot.querySelectorAll("ha-selector")) selector.hass = hass;
   }
 
   _render() {
@@ -443,6 +469,7 @@ class LegacyCamCardEditor extends HTMLElement {
       </style>
       <div class="editor">
         <ha-selector id="camera"></ha-selector>
+        <ha-selector id="online"></ha-selector>
         <ha-selector id="flash"></ha-selector>
         <ha-selector id="motion"></ha-selector>
         <ha-selector id="recording"></ha-selector>
@@ -451,6 +478,7 @@ class LegacyCamCardEditor extends HTMLElement {
     `;
 
     this._setupSelector("camera", "Camera entity", { entity: { domain: "camera" } }, this.config.camera_entity);
+    this._setupSelector("online", "Camera connectivity (optional)", { entity: { domain: "binary_sensor", device_class: "connectivity" } }, this.config.online_entity);
     this._setupSelector("flash", "Flash entity", { entity: { domain: "switch" } }, this.config.flash_entity);
     this._setupSelector("motion", "Motion entity", { entity: { domain: "switch" } }, this.config.motion_entity);
     this._setupSelector("recording", "Recording entity", { entity: { domain: "switch" } }, this.config.recording_entity);
@@ -480,6 +508,7 @@ class LegacyCamCardEditor extends HTMLElement {
   _valueChanged(id, value) {
     const keyMap = {
       camera: "camera_entity",
+      online: "online_entity",
       flash: "flash_entity",
       motion: "motion_entity",
       recording: "recording_entity",
