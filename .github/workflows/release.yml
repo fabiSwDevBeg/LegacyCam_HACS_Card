@@ -19,10 +19,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify the card and Marketplace metadata
-        run: |
-          set -euo pipefail
-          asset="$(node -p 'require("./hacs.json").filename')"
-          node --check "dist/$asset"
+        run: bash tests/check-card.sh
       - uses: actions/upload-artifact@v4
         with:
           name: legacycam-card
