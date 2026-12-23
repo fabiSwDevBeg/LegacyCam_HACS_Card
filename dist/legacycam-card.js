@@ -396,7 +396,7 @@ class LegacyCamCard extends HTMLElement {
     if (!button) return;
 
     const flash = this._flashState();
-    button.hidden = !this.config.flash_entity;
+    button.hidden = !flash;
     const enabled = flash?.state === "on" || flash?.state === "off";
     const on = flash?.state === "on";
 
@@ -407,11 +407,10 @@ class LegacyCamCard extends HTMLElement {
   _updateConfiguredSwitchButton(button, key) {
     if (!button) return;
 
-    const entity = this.config[key];
     const state = this._configuredSwitchState(key);
     const enabled = state?.state === "on" || state?.state === "off";
 
-    button.classList.toggle("visible", Boolean(entity));
+    button.classList.toggle("visible", Boolean(state));
     button.disabled = !enabled;
     button.classList.toggle("on", state?.state === "on");
   }
@@ -422,7 +421,7 @@ class LegacyCamCard extends HTMLElement {
     const entity = this.config.flash_entity;
     const state = this._flashState()?.state;
 
-    if (!entity || !state) return;
+    if (!entity || (state !== "on" && state !== "off")) return;
 
     this._hass.callService(
       "switch",
@@ -437,7 +436,7 @@ class LegacyCamCard extends HTMLElement {
     const entity = this.config[key];
     const state = this._configuredSwitchState(key)?.state;
 
-    if (!entity || !state) return;
+    if (!entity || (state !== "on" && state !== "off")) return;
 
     this._hass.callService(
       "switch",
@@ -571,10 +570,10 @@ class LegacyCamCardEditor extends HTMLElement {
 
     this._setupSelector("camera", "Camera entity", { entity: { domain: "camera" } }, this.config.camera_entity);
     this._setupSelector("online", "Camera connectivity (optional)", { entity: { domain: "binary_sensor", device_class: "connectivity" } }, this.config.online_entity);
-    this._setupSelector("flash", "Flash entity", { entity: { domain: "switch" } }, this.config.flash_entity);
+    this._setupSelector("flash", "Flash entity (optional)", { entity: { domain: "switch" } }, this.config.flash_entity);
     this._setupSelector("night", "Night vision (optional)", { entity: { domain: "select" } }, this.config.night_vision_entity);
-    this._setupSelector("motion", "Motion entity", { entity: { domain: "switch" } }, this.config.motion_entity);
-    this._setupSelector("recording", "Recording entity", { entity: { domain: "switch" } }, this.config.recording_entity);
+    this._setupSelector("motion", "Motion detection (optional)", { entity: { domain: "switch" } }, this.config.motion_entity);
+    this._setupSelector("recording", "Recording entity (optional)", { entity: { domain: "switch" } }, this.config.recording_entity);
     this._setupSelector("rotation", "Rotation (this card only)", {
       select: {
         options: [
@@ -603,10 +602,10 @@ class LegacyCamCardEditor extends HTMLElement {
     for (const input of group.querySelectorAll("input[data-overlay]")) {
       const entity = this._overlayEntity(input.dataset.overlay);
       const state = this._hass.states[entity]?.state;
-      input.closest("label").hidden = !entity;
+      input.closest("label").hidden = !state;
       input.checked = state === "on";
       input.disabled = input.dataset.pending === "true" || (state !== "on" && state !== "off");
-      visible ||= Boolean(entity);
+      visible ||= Boolean(state);
     }
     group.hidden = !visible;
   }
