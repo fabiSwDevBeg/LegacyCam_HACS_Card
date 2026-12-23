@@ -28,7 +28,7 @@ rotation: 0
 
 Only `camera_entity` is required. The dot uses camera availability when `online_entity` is omitted. When set, use the selected camera's **Online** binary sensor. Card rotation can be `0`, `90`, `180` or `270` degrees and applies to this card’s live and fullscreen views. Set the global angle under **LegacyCam → Configure → Video** to rotate recordings and place the ISO timestamp after rotation. Set the card value to `0` when moving its existing angle to LegacyCam. Recording controls operate the same per-camera switch used by automations and other dashboards. To browse recorded clips by time range, open **LegacyCam** in the Home Assistant sidebar.
 
-With LegacyCam 1.6.0 or later, the card shows separate buttons for the motion border, face boxes and person boxes. These buttons control live visibility for the selected camera across its dashboard views. Configure detection and recording overlays independently in the LegacyCam integration.
+With LegacyCam 1.6.0 or later, **Edit card** includes the selected camera's live visibility switches for motion, faces and people. Each switch applies immediately across the camera's dashboard views. Configure detection and recording overlays independently in the LegacyCam integration.
 
 For Tuya Local cameras linked through LegacyCam, the card automatically detects the **Night vision** selector. You can also set `night_vision_entity` to a Home Assistant `select.*` entity in the editor or YAML. The moon menu shows the modes reported by the camera in both the preview and fullscreen views. Selecting a mode calls the original Home Assistant entity directly.
 

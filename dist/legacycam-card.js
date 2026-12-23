@@ -1,7 +1,7 @@
 const legacyCamOverlays = [
-  ["motion", "Mostra movimento", "Show motion", "mdi:motion-sensor"],
-  ["faces", "Mostra volti", "Show faces", "mdi:face-recognition"],
-  ["people", "Mostra persone", "Show people", "mdi:account-outline"],
+  ["motion", "Mostra movimento", "Show motion"],
+  ["faces", "Mostra volti", "Show faces"],
+  ["people", "Mostra persone", "Show people"],
 ];
 
 class LegacyCamCard extends HTMLElement {
@@ -237,10 +237,6 @@ class LegacyCamCard extends HTMLElement {
             <ha-icon icon="mdi:flash"></ha-icon>
           </button>
           <div class="tools">
-            ${legacyCamOverlays.map(([kind, , , icon]) => `
-              <button class="tool" data-overlay="${kind}" type="button">
-                <ha-icon icon="${icon}"></ha-icon>
-              </button>`).join("")}
             <button class="tool motion" id="motion" type="button" title="Motion detection">
               <ha-icon icon="mdi:motion-sensor"></ha-icon>
             </button>
@@ -262,12 +258,6 @@ class LegacyCamCard extends HTMLElement {
           <button class="flash" id="viewerFlash" type="button">
             <ha-icon icon="mdi:flash"></ha-icon>
           </button>
-          <div class="tools">
-            ${legacyCamOverlays.map(([kind, , , icon]) => `
-              <button class="tool" data-overlay="${kind}" type="button">
-                <ha-icon icon="${icon}"></ha-icon>
-              </button>`).join("")}
-          </div>
         </div>
       </div>
     `;
@@ -280,16 +270,6 @@ class LegacyCamCard extends HTMLElement {
       const select = this.shadowRoot.getElementById(id);
       select.addEventListener("click", (event) => event.stopPropagation());
       select.addEventListener("change", () => this._setNightVision(select.value));
-    }
-    for (const button of this.shadowRoot.querySelectorAll("[data-overlay]")) {
-      button.addEventListener("click", (event) => {
-        event.stopPropagation();
-        const entity = this._overlayEntity(button.dataset.overlay);
-        const state = this._hass?.states[entity]?.state;
-        if (state === "on" || state === "off") {
-          this._hass.callService("switch", state === "on" ? "turn_off" : "turn_on", { entity_id: entity });
-        }
-      });
     }
     this.shadowRoot.getElementById("motion").addEventListener("click", (event) => this._toggleConfiguredSwitch(event, "motion_entity"));
     this.shadowRoot.getElementById("recording").addEventListener("click", (event) => this._toggleConfiguredSwitch(event, "recording_entity"));
@@ -331,28 +311,6 @@ class LegacyCamCard extends HTMLElement {
     this._updateConfiguredSwitchButton(this.shadowRoot.getElementById("motion"), "motion_entity");
     this._updateConfiguredSwitchButton(this.shadowRoot.getElementById("recording"), "recording_entity");
     this._updateNightVision();
-    this._updateOverlays();
-  }
-
-  _overlayEntity(kind) {
-    return this._cameraState()?.attributes?.["show_" + kind + "_entity"];
-  }
-
-  _updateOverlays() {
-    const italian = this._hass.language?.startsWith("it");
-    for (const [kind, it, en] of legacyCamOverlays) {
-      const entity = this._overlayEntity(kind);
-      const state = this._hass.states[entity]?.state;
-      for (const button of this.shadowRoot.querySelectorAll('[data-overlay="' + kind + '"]')) {
-        const label = italian ? it : en;
-        button.title = label;
-        button.setAttribute("aria-label", label);
-        button.setAttribute("aria-pressed", String(state === "on"));
-        button.classList.toggle("visible", Boolean(entity));
-        button.classList.toggle("on", state === "on");
-        button.disabled = state !== "on" && state !== "off";
-      }
-    }
   }
 
   _nightEntity() {
@@ -566,17 +524,31 @@ class LegacyCamCardEditor extends HTMLElement {
       return;
     }
     for (const selector of this.shadowRoot.querySelectorAll("ha-selector")) selector.hass = hass;
+    this._updateOverlayControls();
   }
 
   _render() {
     if (!this._hass || !this.config) return;
 
+    const italian = this._hass.language?.startsWith("it");
     this.shadowRoot.innerHTML = `
       <style>
         .editor {
           display: grid;
           gap: 16px;
         }
+        #overlays {
+          border: 1px solid var(--divider-color);
+          border-radius: 6px;
+          padding: 8px 12px;
+        }
+        #overlays label {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          min-height: 36px;
+        }
+        #overlays label[hidden] { display: none; }
       </style>
       <div class="editor">
         <ha-selector id="camera"></ha-selector>
@@ -586,6 +558,14 @@ class LegacyCamCardEditor extends HTMLElement {
         <ha-selector id="motion"></ha-selector>
         <ha-selector id="recording"></ha-selector>
         <ha-selector id="rotation"></ha-selector>
+        <fieldset id="overlays" hidden>
+          <legend>${italian ? "Indicatori in diretta della telecamera" : "Camera live overlays"}</legend>
+          ${legacyCamOverlays.map(([kind, it, en]) => `
+            <label hidden><input type="checkbox" data-overlay="${kind}"> ${italian ? it : en}</label>
+          `).join("")}
+          <small>${italian ? "La modifica vale per tutte le card di questa telecamera." : "Changes apply to every card for this camera."}</small>
+          <div id="overlay-error" role="status"></div>
+        </fieldset>
       </div>
     `;
 
@@ -606,6 +586,48 @@ class LegacyCamCardEditor extends HTMLElement {
         mode: "dropdown"
       }
     }, String(this.config.rotation || 0));
+    for (const input of this.shadowRoot.querySelectorAll("input[data-overlay]")) {
+      input.addEventListener("change", () => this._setOverlay(input));
+    }
+    this._updateOverlayControls();
+  }
+
+  _overlayEntity(kind) {
+    return this._hass?.states[this.config?.camera_entity]?.attributes?.["show_" + kind + "_entity"];
+  }
+
+  _updateOverlayControls() {
+    const group = this.shadowRoot.getElementById("overlays");
+    if (!group) return;
+    let visible = false;
+    for (const input of group.querySelectorAll("input[data-overlay]")) {
+      const entity = this._overlayEntity(input.dataset.overlay);
+      const state = this._hass.states[entity]?.state;
+      input.closest("label").hidden = !entity;
+      input.checked = state === "on";
+      input.disabled = input.dataset.pending === "true" || (state !== "on" && state !== "off");
+      visible ||= Boolean(entity);
+    }
+    group.hidden = !visible;
+  }
+
+  async _setOverlay(input) {
+    const entity = this._overlayEntity(input.dataset.overlay);
+    if (!entity) return;
+    const message = this.shadowRoot.getElementById("overlay-error");
+    message.textContent = "";
+    input.dataset.pending = "true";
+    input.disabled = true;
+    try {
+      await this._hass.callService("switch", input.checked ? "turn_on" : "turn_off", { entity_id: entity });
+    } catch (error) {
+      message.textContent = this._hass.language?.startsWith("it")
+        ? "Impossibile aggiornare la visibilità dell’indicatore."
+        : "Could not update overlay visibility.";
+    } finally {
+      delete input.dataset.pending;
+      this._updateOverlayControls();
+    }
   }
 
   _setupSelector(id, label, selector, value) {
@@ -635,6 +657,7 @@ class LegacyCamCardEditor extends HTMLElement {
     };
 
     this.config = config;
+    this._updateOverlayControls();
 
     this.dispatchEvent(new CustomEvent("config-changed", {
       detail: { config },
