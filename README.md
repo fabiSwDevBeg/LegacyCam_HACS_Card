@@ -28,6 +28,8 @@ rotation: 0
 
 Only `camera_entity` is required. The dot uses camera availability when `online_entity` is omitted. When set, use the selected camera's **Online** binary sensor. Rotation can be `0`, `90`, `180` or `270` degrees. Recording controls operate the same per-camera switch used by automations and other dashboards. To browse recorded clips by time range, open **LegacyCam** in the Home Assistant sidebar.
 
+For Tuya Local cameras linked through LegacyCam, the card automatically detects the **Night vision** selector. You can also set `night_vision_entity` to a Home Assistant `select.*` entity in the editor or YAML. The moon menu shows the modes reported by the camera in both the preview and fullscreen views. Selecting a mode calls the original Home Assistant entity directly.
+
 <!-- ha-marketplace:exclude-start -->
 ## Tests
 

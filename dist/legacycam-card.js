@@ -16,6 +16,7 @@ class LegacyCamCard extends HTMLElement {
     this.config = {
       online_entity: "",
       flash_entity: "",
+      night_vision_entity: "",
       motion_entity: "",
       recording_entity: "",
       rotation: 0,
@@ -125,6 +126,23 @@ class LegacyCamCard extends HTMLElement {
           cursor: default;
         }
 
+        .flash[hidden] {
+          display: none;
+        }
+
+        .night {
+          position: absolute;
+          left: 12px;
+          top: 12px;
+          background: var(--ha-card-background, var(--card-background-color));
+          color: var(--primary-text-color);
+          border: 0;
+          border-radius: 18px;
+          padding: 8px;
+          font: inherit;
+          font-size: 13px;
+        }
+
         .flash.on {
           color: var(--warning-color, #f9c74f);
         }
@@ -208,6 +226,7 @@ class LegacyCamCard extends HTMLElement {
         <div class="frame" id="previewFrame">
           <img class="preview" id="preview" alt="" />
           <span class="connectivity" id="online" role="img"></span>
+          <select class="night" id="night" hidden></select>
           <button class="flash" id="flash" type="button">
             <ha-icon icon="mdi:flash"></ha-icon>
           </button>
@@ -229,6 +248,7 @@ class LegacyCamCard extends HTMLElement {
           </button>
           <img class="stream" id="stream" alt="" />
           <span class="connectivity" id="viewerOnline" role="img"></span>
+          <select class="night" id="viewerNight" hidden></select>
           <button class="flash" id="viewerFlash" type="button">
             <ha-icon icon="mdi:flash"></ha-icon>
           </button>
@@ -240,6 +260,11 @@ class LegacyCamCard extends HTMLElement {
     this.shadowRoot.getElementById("close").addEventListener("click", () => this._closeViewer());
     this.shadowRoot.getElementById("flash").addEventListener("click", (event) => this._toggleFlash(event));
     this.shadowRoot.getElementById("viewerFlash").addEventListener("click", (event) => this._toggleFlash(event));
+    for (const id of ["night", "viewerNight"]) {
+      const select = this.shadowRoot.getElementById(id);
+      select.addEventListener("click", (event) => event.stopPropagation());
+      select.addEventListener("change", () => this._setNightVision(select.value));
+    }
     this.shadowRoot.getElementById("motion").addEventListener("click", (event) => this._toggleConfiguredSwitch(event, "motion_entity"));
     this.shadowRoot.getElementById("recording").addEventListener("click", (event) => this._toggleConfiguredSwitch(event, "recording_entity"));
     this.shadowRoot.getElementById("preview").addEventListener("error", (event) => this._scheduleStreamRetry(event.currentTarget));
@@ -279,6 +304,42 @@ class LegacyCamCard extends HTMLElement {
     this._updateFlashButton(this.shadowRoot.getElementById("viewerFlash"));
     this._updateConfiguredSwitchButton(this.shadowRoot.getElementById("motion"), "motion_entity");
     this._updateConfiguredSwitchButton(this.shadowRoot.getElementById("recording"), "recording_entity");
+    this._updateNightVision();
+  }
+
+  _nightEntity() {
+    return this.config.night_vision_entity || this._cameraState()?.attributes?.night_vision_entity;
+  }
+
+  _updateNightVision() {
+    const state = this._hass.states[this._nightEntity()];
+    const options = state?.attributes?.options || [];
+    const italian = this._hass.language?.startsWith("it");
+    const title = italian ? "Visione notturna" : "Night vision";
+    const labels = italian ? {auto: "Auto", on: "Attiva", off: "Spenta"} : {auto: "Auto", on: "On", off: "Off"};
+    for (const id of ["night", "viewerNight"]) {
+      const select = this.shadowRoot.getElementById(id);
+      select.hidden = !options.length;
+      select.disabled = !options.includes(state?.state);
+      select.setAttribute("aria-label", title);
+      select.title = title;
+      const key = JSON.stringify([title, ...options]);
+      if (select.dataset.options !== key) {
+        select.replaceChildren(...options.map(value => new Option("☾ " + (labels[value] || value), value)));
+        select.dataset.options = key;
+      }
+      select.value = state?.state || "";
+    }
+  }
+
+  async _setNightVision(option) {
+    const entity = this._nightEntity();
+    if (!entity?.startsWith("select.") || !this._hass.states[entity]?.attributes?.options?.includes(option)) return;
+    try {
+      await this._hass.callService("select", "select_option", {entity_id: entity, option});
+    } finally {
+      this._updateNightVision();
+    }
   }
 
   _cameraState() {
@@ -329,6 +390,7 @@ class LegacyCamCard extends HTMLElement {
     if (!button) return;
 
     const flash = this._flashState();
+    button.hidden = !this.config.flash_entity;
     const enabled = flash?.state === "on" || flash?.state === "off";
     const on = flash?.state === "on";
 
@@ -439,6 +501,7 @@ class LegacyCamCardEditor extends HTMLElement {
       camera_entity: "",
       online_entity: "",
       flash_entity: "",
+      night_vision_entity: "",
       motion_entity: "",
       recording_entity: "",
       rotation: 0,
@@ -471,6 +534,7 @@ class LegacyCamCardEditor extends HTMLElement {
         <ha-selector id="camera"></ha-selector>
         <ha-selector id="online"></ha-selector>
         <ha-selector id="flash"></ha-selector>
+        <ha-selector id="night"></ha-selector>
         <ha-selector id="motion"></ha-selector>
         <ha-selector id="recording"></ha-selector>
         <ha-selector id="rotation"></ha-selector>
@@ -480,6 +544,7 @@ class LegacyCamCardEditor extends HTMLElement {
     this._setupSelector("camera", "Camera entity", { entity: { domain: "camera" } }, this.config.camera_entity);
     this._setupSelector("online", "Camera connectivity (optional)", { entity: { domain: "binary_sensor", device_class: "connectivity" } }, this.config.online_entity);
     this._setupSelector("flash", "Flash entity", { entity: { domain: "switch" } }, this.config.flash_entity);
+    this._setupSelector("night", "Night vision (optional)", { entity: { domain: "select" } }, this.config.night_vision_entity);
     this._setupSelector("motion", "Motion entity", { entity: { domain: "switch" } }, this.config.motion_entity);
     this._setupSelector("recording", "Recording entity", { entity: { domain: "switch" } }, this.config.recording_entity);
     this._setupSelector("rotation", "Rotation", {
@@ -510,6 +575,7 @@ class LegacyCamCardEditor extends HTMLElement {
       camera: "camera_entity",
       online: "online_entity",
       flash: "flash_entity",
+      night: "night_vision_entity",
       motion: "motion_entity",
       recording: "recording_entity",
       rotation: "rotation"
