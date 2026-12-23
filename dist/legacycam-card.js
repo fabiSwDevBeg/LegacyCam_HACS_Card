@@ -547,7 +547,7 @@ class LegacyCamCardEditor extends HTMLElement {
     this._setupSelector("night", "Night vision (optional)", { entity: { domain: "select" } }, this.config.night_vision_entity);
     this._setupSelector("motion", "Motion entity", { entity: { domain: "switch" } }, this.config.motion_entity);
     this._setupSelector("recording", "Recording entity", { entity: { domain: "switch" } }, this.config.recording_entity);
-    this._setupSelector("rotation", "Rotation", {
+    this._setupSelector("rotation", "Rotation (this card only)", {
       select: {
         options: [
           { value: "0", label: "0" },
