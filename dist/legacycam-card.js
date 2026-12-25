@@ -369,7 +369,7 @@ class LegacyCamCard extends HTMLElement {
       const entity = this.config[key];
       const source = this._hass.states[entity];
       const available = Boolean(source) && this._cameraReady(source);
-      if (mode === "talk") this._checkSpeaker(available ? entity : undefined);
+      if (mode === "talk") this._checkSpeaker(available ? entity : undefined, source?.attributes?.legacycam_tuya_speaker === true);
       const ready = available && (mode === "talk"
         ? this._speakerCapability?.supported === true
         : source.attributes.legacycam_audio === true);
@@ -390,14 +390,18 @@ class LegacyCamCard extends HTMLElement {
     }
   }
 
-  _checkSpeaker(entity) {
-    if (entity === this._speakerCapability?.entity) return;
+  _checkSpeaker(entity, tuya) {
+    if (entity === this._speakerCapability?.entity && tuya === this._speakerCapability?.tuya) return;
     if (!entity) {
       this._speakerCapability = undefined;
       return;
     }
-    const check = {entity};
+    const check = {entity, tuya};
     this._speakerCapability = check;
+    if (tuya) {
+      check.supported = true;
+      return;
+    }
     this._hass.callWS({type: "camera/capabilities", entity_id: entity}).then(
       capabilities => this._setSpeakerCapability(check, Boolean(supportsTalkback(capabilities))),
       () => this._setSpeakerCapability(check, false)
@@ -422,6 +426,7 @@ class LegacyCamCard extends HTMLElement {
       clearTimeout(session.timer);
       session.local?.getTracks().forEach(track => track.stop());
       session.peer?.close();
+      session.processor?.disconnect();
       session.context?.close().catch(() => {});
       session.subscription?.then(unsubscribe => unsubscribe()).catch(() => {});
     }
@@ -444,8 +449,9 @@ class LegacyCamCard extends HTMLElement {
     const session = {};
     this._audio[mode] = session;
     this._audioStatus(this._audioLabel("Connessione audio…", "Connecting audio…"));
+    const setupTimeout = mode === "talk" && this._speakerCapability?.tuya ? 35000 : 12000;
     session.timer = setTimeout(() => this._audioError(mode, session,
-      this._audioLabel("Nessuna risposta dal canale audio.", "No response from the audio channel.")), 12000);
+      this._audioLabel("Nessuna risposta dal canale audio.", "No response from the audio channel.")), setupTimeout);
     try {
       if (mode === "listen") await this._listen(session);
       else await this._talk(session);
@@ -499,6 +505,10 @@ class LegacyCamCard extends HTMLElement {
     const entity_id = this.config.speaker_entity;
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error(this._audioLabel("Per parlare serve Home Assistant in HTTPS.", "Talking requires Home Assistant over HTTPS."));
+    }
+    if (this._hass.states[entity_id]?.attributes?.legacycam_tuya_speaker === true) {
+      await this._talkTuya(session, entity_id);
+      return;
     }
     const ws = (type, options = {}) => this._hass.callWS({type, entity_id, ...options});
     const capabilities = await ws("camera/capabilities");
@@ -558,6 +568,58 @@ class LegacyCamCard extends HTMLElement {
       }
     }, {type: "camera/webrtc/offer", entity_id, offer: peer.localDescription.sdp}, {resubscribe: false});
     await session.subscription;
+  }
+
+  async _talkTuya(session, entity_id) {
+    const Context = window.AudioContext || window.webkitAudioContext;
+    const context = session.context = new Context({sampleRate: 16000});
+    const resumed = context.resume().then(() => true, () => false);
+    const local = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true}});
+    if (this._audio.talk !== session) {
+      local.getTracks().forEach(track => track.stop());
+      return;
+    }
+    session.local = local;
+    const ready = await resumed;
+    if (this._audio.talk !== session) return;
+    if (!ready) throw new Error(this._audioLabel("Impossibile avviare l’audio del browser.", "Browser audio could not start."));
+    if (context.sampleRate !== 16000) throw new Error(this._audioLabel(
+      "Il browser non supporta l’audio a 16 kHz.", "The browser does not support 16 kHz audio."
+    ));
+    const fail = () => this._audioError("talk", session, this._audioLabel(
+      "La telecamera Tuya non ha aperto o ha chiuso l’altoparlante.", "The Tuya camera declined or closed its speaker."
+    ));
+    session.subscription = this._hass.connection.subscribeMessage(
+      event => { if (event.closed) fail(); }, {type: "legacycam/tuya_talk/start", entity_id},
+      {resubscribe: false},
+    );
+    try {
+      await session.subscription;
+    } catch (error) {
+      fail();
+      return;
+    }
+    if (this._audio.talk !== session) return;
+    const source = context.createMediaStreamSource(local);
+    const processor = session.processor = context.createScriptProcessor(1024, 1, 1);
+    processor.onaudioprocess = event => {
+      if (this._audio.talk !== session || session.sending) return;
+      const input = event.inputBuffer.getChannelData(0);
+      let bytes = "";
+      for (const sample of input) {
+        const pcm = Math.round(Math.max(-1, Math.min(1, sample)) * 32767);
+        bytes += String.fromCharCode(pcm & 255, (pcm >> 8) & 255);
+      }
+      session.sending = true;
+      this._hass.callWS({type: "legacycam/tuya_talk/audio", entity_id, pcm: btoa(bytes)})
+        .catch(fail).finally(() => { session.sending = false; });
+    };
+    source.connect(processor);
+    processor.connect(context.destination);
+    clearTimeout(session.timer);
+    session.active = true;
+    this._audioStatus("");
+    this._updateAudio();
   }
 
   _updateNightVision() {
@@ -821,7 +883,7 @@ class LegacyCamCardEditor extends HTMLElement {
     this._setupSelector("flash", "Flash entity (optional)", { entity: { domain: "switch" } }, this.config.flash_entity);
     this._setupSelector("night", "Night vision (optional)", { entity: { domain: "select" } }, this.config.night_vision_entity);
     this._setupSelector("microphone", italian ? "Microfono LegacyCam (opzionale)" : "LegacyCam microphone (optional)", { entity: { domain: "camera", integration: "legacycam" } }, this.config.microphone_entity);
-    this._setupSelector("speaker", italian ? "Altoparlante tramite camera WebRTC (opzionale)" : "Speaker via WebRTC camera (optional)", { entity: { domain: "camera" } }, this.config.speaker_entity);
+    this._setupSelector("speaker", italian ? "Altoparlante Tuya o WebRTC (opzionale)" : "Tuya or WebRTC speaker (optional)", { entity: { domain: "camera" } }, this.config.speaker_entity);
     this._setupSelector("motion", "Motion detection (optional)", { entity: { domain: "switch" } }, this.config.motion_entity);
     this._setupSelector("recording", "Recording entity (optional)", { entity: { domain: "switch" } }, this.config.recording_entity);
     this._setupSelector("rotation", "Rotation (this card only)", {

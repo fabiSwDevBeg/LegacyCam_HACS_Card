@@ -146,4 +146,43 @@ async function testTalk() {
   assert.equal(peer.closed, true);
 }
 
-testNightVision().then(testAudio).then(testTalk).catch(error => { console.error(error); process.exitCode = 1; });
+async function testTuyaTalk() {
+  const card = new (components.get("legacycam-card"))();
+  card.shadowRoot.querySelectorAll = () => [];
+  let stopped = 0, closed = 0, sent, processor;
+  const track = {stop: () => stopped++};
+  Object.defineProperty(global, "navigator", {configurable: true, value: {
+    mediaDevices: {getUserMedia: async () => ({getTracks: () => [track]})},
+  }});
+  window.AudioContext = class {
+    constructor({sampleRate}) { this.sampleRate = sampleRate; }
+    async resume() {}
+    async close() {}
+    createMediaStreamSource() { return {connect() {}}; }
+    createScriptProcessor() {
+      processor = {connect() {}, disconnect() {}};
+      return processor;
+    }
+  };
+  card.setConfig({camera_entity: "camera.lsc", speaker_entity: "camera.lsc"});
+  card._hass = {
+    states: {"camera.lsc": {state: "idle", attributes: {legacycam_tuya_speaker: true}}},
+    callWS: async message => { sent = message; },
+    connection: {
+      subscribeMessage: async (_, message) => {
+        assert.deepEqual(message, {type: "legacycam/tuya_talk/start", entity_id: "camera.lsc"});
+        return () => closed++;
+      },
+    },
+  };
+  card._updateAudio();
+  await card._toggleAudio("talk");
+  assert.equal(card._audio.talk.active, true);
+  processor.onaudioprocess({inputBuffer: {getChannelData: () => [0, 1, -1, 0.5]}});
+  assert.deepEqual(sent, {type: "legacycam/tuya_talk/audio", entity_id: "camera.lsc", pcm: "AAD/fwGAAEA="});
+  await card._toggleAudio("talk");
+  assert.equal(stopped, 1);
+  assert.equal(closed, 1);
+}
+
+testNightVision().then(testAudio).then(testTalk).then(testTuyaTalk).catch(error => { console.error(error); process.exitCode = 1; });
