@@ -83,7 +83,11 @@ async function testAudio() {
 
 async function testTalk() {
   const card = new (components.get("legacycam-card"))();
-  card.shadowRoot.querySelectorAll = () => [];
+  const talkButton = {
+    classList: {toggle() {}}, setAttribute() {},
+    querySelector: () => ({setAttribute() {}}),
+  };
+  card.shadowRoot.querySelectorAll = selector => selector === '[data-audio="talk"]' ? [talkButton] : [];
   card.setConfig({camera_entity: "camera.kitchen", speaker_entity: "camera.intercom"});
   let captures = 0, stops = 0, peer, signal;
   const track = {stop: () => stops++};
@@ -117,9 +121,21 @@ async function testTalk() {
     },
   };
   assert.equal(captures, 0);
+  card._updateAudio();
+  await Promise.resolve();
+  card._updateAudio();
+  assert.equal(talkButton.disabled, true);
   await card._toggleAudio("talk");
   assert.equal(captures, 0);
   supportsTalk = true;
+  const speaker = card._hass.states["camera.intercom"];
+  speaker.state = "unavailable";
+  card._updateAudio();
+  speaker.state = "idle";
+  card._updateAudio();
+  await Promise.resolve();
+  card._updateAudio();
+  assert.equal(talkButton.disabled, false);
   await card._toggleAudio("talk");
   await signal({type: "answer", answer: "test answer"});
   peer.connectionState = "connected";

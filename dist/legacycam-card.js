@@ -7,6 +7,8 @@ const legacyCamAudio = {
   listen: ["microphone_entity", "mdi:volume-off", "mdi:volume-high", "Ascolta", "Listen"],
   talk: ["speaker_entity", "mdi:microphone-off", "mdi:microphone", "Parla", "Talk"],
 };
+const supportsTalkback = capabilities =>
+  capabilities?.two_way_audio === true && capabilities.frontend_stream_types?.includes("web_rtc");
 
 class LegacyCamCard extends HTMLElement {
 
@@ -63,6 +65,7 @@ class LegacyCamCard extends HTMLElement {
   disconnectedCallback() {
     document.removeEventListener("visibilitychange", this._stopWhenHidden);
     this._stopAudio();
+    this._speakerCapability = undefined;
     if (this._streamRetryTimer) {
       clearTimeout(this._streamRetryTimer);
       this._streamRetryTimer = null;
@@ -363,14 +366,20 @@ class LegacyCamCard extends HTMLElement {
 
   _updateAudio() {
     for (const [mode, [key, offIcon, onIcon, italian, english]] of Object.entries(legacyCamAudio)) {
-      const source = this._hass.states[this.config[key]];
-      const ready = this._cameraReady(source) && Boolean(source) &&
-        (mode === "talk" || source.attributes.legacycam_audio === true);
+      const entity = this.config[key];
+      const source = this._hass.states[entity];
+      const available = Boolean(source) && this._cameraReady(source);
+      if (mode === "talk") this._checkSpeaker(available ? entity : undefined);
+      const ready = available && (mode === "talk"
+        ? this._speakerCapability?.supported === true
+        : source.attributes.legacycam_audio === true);
       if (!ready && this._audio[mode]) this._stopAudio(mode, false);
       const active = Boolean(this._audio[mode]?.active);
       for (const button of this.shadowRoot.querySelectorAll(`[data-audio="${mode}"]`)) {
-        const label = this._audioLabel(italian, english);
-        button.classList.toggle("visible", Boolean(this.config[key]));
+        const label = mode === "talk" && this._speakerCapability?.supported === false
+          ? this._audioLabel("Parla · l’entità non supporta l’audio bidirezionale WebRTC", "Talk · this entity has no WebRTC talkback")
+          : this._audioLabel(italian, english);
+        button.classList.toggle("visible", Boolean(entity));
         button.classList.toggle("on", active);
         button.disabled = !ready;
         button.title = label;
@@ -379,6 +388,26 @@ class LegacyCamCard extends HTMLElement {
         button.querySelector("ha-icon").setAttribute("icon", active ? onIcon : offIcon);
       }
     }
+  }
+
+  _checkSpeaker(entity) {
+    if (entity === this._speakerCapability?.entity) return;
+    if (!entity) {
+      this._speakerCapability = undefined;
+      return;
+    }
+    const check = {entity};
+    this._speakerCapability = check;
+    this._hass.callWS({type: "camera/capabilities", entity_id: entity}).then(
+      capabilities => this._setSpeakerCapability(check, Boolean(supportsTalkback(capabilities))),
+      () => this._setSpeakerCapability(check, false)
+    );
+  }
+
+  _setSpeakerCapability(check, supported) {
+    if (check !== this._speakerCapability) return;
+    check.supported = supported;
+    if (this._rendered && this.isConnected) this._updateAudio();
   }
 
   _audioStatus(message) {
@@ -474,7 +503,7 @@ class LegacyCamCard extends HTMLElement {
     const ws = (type, options = {}) => this._hass.callWS({type, entity_id, ...options});
     const capabilities = await ws("camera/capabilities");
     if (this._audio.talk !== session) return;
-    if (!capabilities.two_way_audio || !capabilities.frontend_stream_types.includes("web_rtc")) {
+    if (!supportsTalkback(capabilities)) {
       throw new Error(this._audioLabel("Questa entità non offre un canale WebRTC per parlare.", "This entity has no WebRTC talkback."));
     }
     const {configuration, dataChannel} = await ws("camera/webrtc/get_client_config");
