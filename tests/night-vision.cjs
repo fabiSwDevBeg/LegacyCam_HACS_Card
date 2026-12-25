@@ -51,4 +51,83 @@ async function testNightVision() {
   card._updateNightVision();
   assert.equal(card.shadowRoot.getElementById("night").hidden, false);
 }
-testNightVision().catch(error => { console.error(error); process.exitCode = 1; });
+async function testAudio() {
+  const card = new (components.get("legacycam-card"))();
+  const samples = new Float32Array(2);
+  let closed = false, unsubscribed = false, onPacket;
+  window.AudioContext = class {
+    currentTime = 0;
+    async resume() {}
+    async close() { closed = true; }
+    createBuffer() { return {duration: .02, getChannelData: () => samples}; }
+    createBufferSource() { return {connect() {}, start() {}}; }
+  };
+  card.shadowRoot.querySelectorAll = () => [];
+  card.setConfig({camera_entity: "camera.kitchen", microphone_entity: "camera.kitchen"});
+  card._hass = {states: {"camera.kitchen": {state: "idle", attributes: {legacycam_audio: true}}}, connection: {
+    subscribeMessage: async (callback, message) => {
+      assert.deepEqual(message, {type: "legacycam/audio/subscribe", entity_id: "camera.kitchen"});
+      onPacket = callback;
+      return () => { unsubscribed = true; };
+    },
+  }};
+  assert.deepEqual(card._audio, {});
+  await card._toggleAudio("listen");
+  onPacket({channels: 1, rate: 8000, pcm: Buffer.from([0, 128, 0, 64]).toString("base64")});
+  assert.deepEqual([...samples], [-1, 0.5]);
+  assert.equal(card._audio.listen.active, true);
+  await card._toggleAudio("listen");
+  assert.equal(closed, true);
+  assert.equal(unsubscribed, true);
+}
+
+async function testTalk() {
+  const card = new (components.get("legacycam-card"))();
+  card.shadowRoot.querySelectorAll = () => [];
+  card.setConfig({camera_entity: "camera.kitchen", speaker_entity: "camera.intercom"});
+  let captures = 0, stops = 0, peer, signal;
+  const track = {stop: () => stops++};
+  Object.defineProperty(global, "navigator", {configurable: true, value: {
+    mediaDevices: {getUserMedia: async () => { captures++; return {getTracks: () => [track], getAudioTracks: () => [track]}; }},
+  }});
+  global.RTCPeerConnection = class {
+    constructor() { peer = this; }
+    addTransceiver(given, settings) {
+      assert.equal(given, track);
+      assert.equal(settings.direction, "sendonly");
+      return {currentDirection: "sendonly"};
+    }
+    async createOffer() { return {type: "offer", sdp: "test offer"}; }
+    async setLocalDescription(description) { this.localDescription = description; }
+    async setRemoteDescription(description) { this.remoteDescription = description; }
+    close() { this.closed = true; }
+  };
+  let supportsTalk = false;
+  card._hass = {
+    states: {"camera.intercom": {state: "idle", attributes: {}}},
+    callWS: async message => message.type === "camera/capabilities"
+      ? {two_way_audio: supportsTalk, frontend_stream_types: ["web_rtc"]}
+      : {configuration: {}},
+    connection: {
+      subscribeMessage: async (callback, message) => {
+        assert.deepEqual(message, {type: "camera/webrtc/offer", entity_id: "camera.intercom", offer: "test offer"});
+        signal = callback;
+        return () => {};
+      },
+    },
+  };
+  assert.equal(captures, 0);
+  await card._toggleAudio("talk");
+  assert.equal(captures, 0);
+  supportsTalk = true;
+  await card._toggleAudio("talk");
+  await signal({type: "answer", answer: "test answer"});
+  peer.connectionState = "connected";
+  peer.onconnectionstatechange();
+  assert.equal(card._audio.talk.active, true);
+  await card._toggleAudio("talk");
+  assert.equal(stops, 1);
+  assert.equal(peer.closed, true);
+}
+
+testNightVision().then(testAudio).then(testTalk).catch(error => { console.error(error); process.exitCode = 1; });

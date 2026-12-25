@@ -32,6 +32,8 @@ With LegacyCam 1.6.0 or later, **Edit card** includes the selected camera's live
 
 For Tuya Local cameras linked through LegacyCam, the card automatically detects the **Night vision** selector. You can also set `night_vision_entity` to a Home Assistant `select.*` entity in the editor or YAML. The moon menu shows the modes reported by the camera in both the preview and fullscreen views. Selecting a mode calls the original Home Assistant entity directly.
 
+With LegacyCam 1.8.5 or later, set the optional `microphone_entity` to the LegacyCam Tuya camera to show **Listen**. It plays audio when that camera sends microphone frames over its existing LAN session. Set the optional `speaker_entity` to a Home Assistant camera that already offers two-way WebRTC audio to show **Talk**. Test its talkback in Home Assistant first. The Tuya LAN camera entry by itself offers listening. Talking requires HTTPS and browser microphone permission. Both controls start off and stop when you leave the card or hide the page.
+
 <!-- ha-marketplace:exclude-start -->
 ## Tests
 
