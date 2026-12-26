@@ -18,6 +18,33 @@ const tuyaTalkErrors = {
   no_browser_audio: ["Home Assistant non ha ricevuto audio dal microfono.", "Home Assistant received no microphone audio."],
   browser_audio_stopped: ["L’audio dal microfono si è interrotto.", "Microphone audio stopped reaching Home Assistant."],
 };
+const legacyCamTalkWorklet = `
+  class LegacyCamMicrophone extends AudioWorkletProcessor {
+    constructor() {
+      super();
+      this.batch = new Float32Array(2048);
+      this.length = 0;
+    }
+
+    process(inputs) {
+      const input = inputs[0]?.[0];
+      if (!input) return true;
+      for (let offset = 0; offset < input.length;) {
+        const count = Math.min(input.length - offset, this.batch.length - this.length);
+        this.batch.set(input.subarray(offset, offset + count), this.length);
+        offset += count;
+        this.length += count;
+        if (this.length === this.batch.length) {
+          this.port.postMessage(this.batch, [this.batch.buffer]);
+          this.batch = new Float32Array(2048);
+          this.length = 0;
+        }
+      }
+      return true;
+    }
+  }
+  registerProcessor("legacycam-microphone", LegacyCamMicrophone);
+`;
 
 function pcmResampler(sourceRate) {
   const step = sourceRate / 16000;
@@ -454,7 +481,11 @@ class LegacyCamCard extends HTMLElement {
       clearTimeout(session.timer);
       session.local?.getTracks().forEach(track => track.stop());
       session.peer?.close();
+      session.cancelCapture?.();
+      session.source?.disconnect();
+      session.processor?.port?.close();
       session.processor?.disconnect();
+      session.mute?.disconnect();
       session.context?.close().catch(() => {});
       session.subscription?.then(unsubscribe => unsubscribe()).catch(() => {});
     }
@@ -614,6 +645,40 @@ class LegacyCamCard extends HTMLElement {
     const fail = code => this._audioError("talk", session, this._audioLabel(...(
       tuyaTalkErrors[code] || tuyaTalkErrors.camera_unavailable
     )));
+    const encode = pcmResampler(context.sampleRate);
+    let pending = "";
+    let confirmInput;
+    const capture = new Promise(resolve => { confirmInput = resolve; });
+    session.cancelCapture = () => confirmInput(false);
+    const receive = input => {
+      if (this._audio.talk !== session || !input?.length) return;
+      confirmInput(true);
+      if (!session.active) return;
+      pending = (pending + encode(input)).slice(-4096);
+      if (session.sending || pending.length < 640) return;
+      session.sending = true;
+      this._hass.callWS({type: "legacycam/tuya_talk/audio", entity_id, pcm: btoa(pending)})
+        .catch(error => fail(error.code)).finally(() => { session.sending = false; });
+      pending = "";
+    };
+    const processor = await this._createTalkProcessor(session, receive);
+    if (this._audio.talk !== session) return;
+    const source = session.source = context.createMediaStreamSource(local);
+    const mute = session.mute = context.createGain();
+    mute.gain.value = 0;
+    source.connect(processor);
+    processor.connect(mute);
+    mute.connect(context.destination);
+    const captureDeadline = setTimeout(session.cancelCapture, 4000);
+    const captured = await capture;
+    clearTimeout(captureDeadline);
+    delete session.cancelCapture;
+    if (this._audio.talk !== session) return;
+    if (!captured) throw new Error(this._audioLabel(
+      "Chrome ha aperto il microfono, ma la card non riceve campioni audio.",
+      "The browser opened the microphone, but the card received no audio samples.",
+    ));
+
     session.subscription = this._hass.connection.subscribeMessage(
       event => { if (event.closed) fail(event.reason); }, {type: "legacycam/tuya_talk/start", entity_id},
       {resubscribe: false},
@@ -625,25 +690,33 @@ class LegacyCamCard extends HTMLElement {
       return;
     }
     if (this._audio.talk !== session) return;
-    const encode = pcmResampler(context.sampleRate);
-    const source = session.source = context.createMediaStreamSource(local);
-    const processor = session.processor = context.createScriptProcessor(2048, 1, 1);
-    let pending = "";
-    processor.onaudioprocess = event => {
-      if (this._audio.talk !== session) return;
-      pending = (pending + encode(event.inputBuffer.getChannelData(0))).slice(-4096);
-      if (session.sending || pending.length < 640) return;
-      session.sending = true;
-      this._hass.callWS({type: "legacycam/tuya_talk/audio", entity_id, pcm: btoa(pending)})
-        .catch(error => fail(error.code)).finally(() => { session.sending = false; });
-      pending = "";
-    };
-    source.connect(processor);
-    processor.connect(context.destination);
     clearTimeout(session.timer);
     session.active = true;
     this._audioStatus("");
     this._updateAudio();
+  }
+
+  async _createTalkProcessor(session, receive) {
+    const context = session.context;
+    if (context.audioWorklet && window.AudioWorkletNode) {
+      const url = URL.createObjectURL(new Blob([legacyCamTalkWorklet], {type: "text/javascript"}));
+      try {
+        await context.audioWorklet.addModule(url);
+        if (this._audio.talk !== session) return;
+        const processor = session.processor = new window.AudioWorkletNode(context, "legacycam-microphone", {
+          channelCount: 1, channelCountMode: "explicit",
+        });
+        processor.port.onmessage = event => receive(event.data);
+        return processor;
+      } catch {
+        if (this._audio.talk !== session) return;
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+    const processor = session.processor = context.createScriptProcessor(2048, 1, 1);
+    processor.onaudioprocess = event => receive(event.inputBuffer.getChannelData(0));
+    return processor;
   }
 
   _updateNightVision() {

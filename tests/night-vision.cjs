@@ -149,20 +149,32 @@ async function testTalk() {
 async function testTuyaTalk() {
   const card = new (components.get("legacycam-card"))();
   card.shadowRoot.querySelectorAll = () => [];
-  let stopped = 0, closed = 0, sent, processor;
+  let stopped = 0, closed = 0, sent, processor, captured = false;
   const track = {stop: () => stopped++};
   Object.defineProperty(global, "navigator", {configurable: true, value: {
     mediaDevices: {getUserMedia: async () => ({getTracks: () => [track]})},
   }});
   window.AudioContext = class {
     constructor() { this.sampleRate = 48000; }
+    audioWorklet = {async addModule(url) { assert.ok(url.startsWith("blob:")); }};
     async resume() {}
     async close() {}
-    createMediaStreamSource() { return {connect() {}}; }
-    createScriptProcessor() {
-      processor = {connect() {}, disconnect() {}};
-      return processor;
+    createMediaStreamSource() { return {connect() {}, disconnect() {}}; }
+    createGain() { return {gain: {value: 1}, connect() {}, disconnect() {}}; }
+  };
+  window.AudioWorkletNode = class {
+    port = {close() {}};
+    constructor(_, name) {
+      assert.equal(name, "legacycam-microphone");
+      processor = this;
     }
+    connect() {
+      queueMicrotask(() => {
+        captured = true;
+        this.port.onmessage({data: new Float32Array(2048)});
+      });
+    }
+    disconnect() {}
   };
   card.setConfig({camera_entity: "camera.lsc", speaker_entity: "camera.lsc"});
   card._hass = {
@@ -171,6 +183,7 @@ async function testTuyaTalk() {
     connection: {
       subscribeMessage: async (_, message) => {
         assert.deepEqual(message, {type: "legacycam/tuya_talk/start", entity_id: "camera.lsc"});
+        assert.equal(captured, true);
         return () => closed++;
       },
     },
@@ -178,7 +191,7 @@ async function testTuyaTalk() {
   card._updateAudio();
   await card._toggleAudio("talk");
   assert.equal(card._audio.talk.active, true);
-  processor.onaudioprocess({inputBuffer: {getChannelData: () => new Float32Array(2048).fill(0.5)}});
+  processor.port.onmessage({data: new Float32Array(2048).fill(0.5)});
   assert.equal(sent.type, "legacycam/tuya_talk/audio");
   assert.equal(sent.entity_id, "camera.lsc");
   const pcm = Buffer.from(sent.pcm, "base64");
