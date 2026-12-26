@@ -155,7 +155,7 @@ async function testTuyaTalk() {
     mediaDevices: {getUserMedia: async () => ({getTracks: () => [track]})},
   }});
   window.AudioContext = class {
-    constructor({sampleRate}) { this.sampleRate = sampleRate; }
+    constructor() { this.sampleRate = 48000; }
     async resume() {}
     async close() {}
     createMediaStreamSource() { return {connect() {}}; }
@@ -178,8 +178,12 @@ async function testTuyaTalk() {
   card._updateAudio();
   await card._toggleAudio("talk");
   assert.equal(card._audio.talk.active, true);
-  processor.onaudioprocess({inputBuffer: {getChannelData: () => [0, 1, -1, 0.5]}});
-  assert.deepEqual(sent, {type: "legacycam/tuya_talk/audio", entity_id: "camera.lsc", pcm: "AAD/fwGAAEA="});
+  processor.onaudioprocess({inputBuffer: {getChannelData: () => new Float32Array(2048).fill(0.5)}});
+  assert.equal(sent.type, "legacycam/tuya_talk/audio");
+  assert.equal(sent.entity_id, "camera.lsc");
+  const pcm = Buffer.from(sent.pcm, "base64");
+  assert.equal(pcm.length, 1366);
+  for (let i = 0; i < pcm.length; i += 2) assert.equal(pcm.readInt16LE(i), 16384);
   await card._toggleAudio("talk");
   assert.equal(stopped, 1);
   assert.equal(closed, 1);

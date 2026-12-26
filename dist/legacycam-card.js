@@ -9,6 +9,34 @@ const legacyCamAudio = {
 };
 const supportsTalkback = capabilities =>
   capabilities?.two_way_audio === true && capabilities.frontend_stream_types?.includes("web_rtc");
+const tuyaTalkErrors = {
+  unauthorized: ["L’utente Home Assistant non può controllare questa telecamera.", "This Home Assistant user cannot control the camera."],
+  busy: ["Lo speaker è già in uso.", "The speaker is already in use."],
+  speaker_start_failed: ["La telecamera non ha aperto lo speaker.", "The Tuya camera did not open its speaker."],
+  speaker_disconnected: ["La telecamera ha chiuso lo speaker.", "The Tuya camera closed its speaker."],
+  camera_unavailable: ["La telecamera è diventata non disponibile.", "The Tuya camera became unavailable."],
+  no_browser_audio: ["Home Assistant non ha ricevuto audio dal microfono.", "Home Assistant received no microphone audio."],
+  browser_audio_stopped: ["L’audio dal microfono si è interrotto.", "Microphone audio stopped reaching Home Assistant."],
+};
+
+function pcmResampler(sourceRate) {
+  const step = sourceRate / 16000;
+  let position = 0;
+  let previous = 0;
+  return input => {
+    let bytes = "";
+    for (; position < input.length - 1; position += step) {
+      const index = Math.floor(position);
+      const first = index < 0 ? previous : input[index];
+      const sample = first + (input[index + 1] - first) * (position - index);
+      const pcm = Math.round(Math.max(-1, Math.min(1, sample)) * 32767);
+      bytes += String.fromCharCode(pcm & 255, (pcm >> 8) & 255);
+    }
+    position -= input.length;
+    previous = input[input.length - 1];
+    return bytes;
+  };
+}
 
 class LegacyCamCard extends HTMLElement {
 
@@ -572,7 +600,7 @@ class LegacyCamCard extends HTMLElement {
 
   async _talkTuya(session, entity_id) {
     const Context = window.AudioContext || window.webkitAudioContext;
-    const context = session.context = new Context({sampleRate: 16000});
+    const context = session.context = new Context();
     const resumed = context.resume().then(() => true, () => false);
     const local = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true}});
     if (this._audio.talk !== session) {
@@ -583,36 +611,32 @@ class LegacyCamCard extends HTMLElement {
     const ready = await resumed;
     if (this._audio.talk !== session) return;
     if (!ready) throw new Error(this._audioLabel("Impossibile avviare l’audio del browser.", "Browser audio could not start."));
-    if (context.sampleRate !== 16000) throw new Error(this._audioLabel(
-      "Il browser non supporta l’audio a 16 kHz.", "The browser does not support 16 kHz audio."
-    ));
-    const fail = () => this._audioError("talk", session, this._audioLabel(
-      "La telecamera Tuya non ha aperto o ha chiuso l’altoparlante.", "The Tuya camera declined or closed its speaker."
-    ));
+    const fail = code => this._audioError("talk", session, this._audioLabel(...(
+      tuyaTalkErrors[code] || tuyaTalkErrors.camera_unavailable
+    )));
     session.subscription = this._hass.connection.subscribeMessage(
-      event => { if (event.closed) fail(); }, {type: "legacycam/tuya_talk/start", entity_id},
+      event => { if (event.closed) fail(event.reason); }, {type: "legacycam/tuya_talk/start", entity_id},
       {resubscribe: false},
     );
     try {
       await session.subscription;
     } catch (error) {
-      fail();
+      fail(error.code);
       return;
     }
     if (this._audio.talk !== session) return;
-    const source = context.createMediaStreamSource(local);
-    const processor = session.processor = context.createScriptProcessor(1024, 1, 1);
+    const encode = pcmResampler(context.sampleRate);
+    const source = session.source = context.createMediaStreamSource(local);
+    const processor = session.processor = context.createScriptProcessor(2048, 1, 1);
+    let pending = "";
     processor.onaudioprocess = event => {
-      if (this._audio.talk !== session || session.sending) return;
-      const input = event.inputBuffer.getChannelData(0);
-      let bytes = "";
-      for (const sample of input) {
-        const pcm = Math.round(Math.max(-1, Math.min(1, sample)) * 32767);
-        bytes += String.fromCharCode(pcm & 255, (pcm >> 8) & 255);
-      }
+      if (this._audio.talk !== session) return;
+      pending = (pending + encode(event.inputBuffer.getChannelData(0))).slice(-4096);
+      if (session.sending || pending.length < 640) return;
       session.sending = true;
-      this._hass.callWS({type: "legacycam/tuya_talk/audio", entity_id, pcm: btoa(bytes)})
-        .catch(fail).finally(() => { session.sending = false; });
+      this._hass.callWS({type: "legacycam/tuya_talk/audio", entity_id, pcm: btoa(pending)})
+        .catch(error => fail(error.code)).finally(() => { session.sending = false; });
+      pending = "";
     };
     source.connect(processor);
     processor.connect(context.destination);
